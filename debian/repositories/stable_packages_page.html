@@ -890,6 +890,8 @@
                         <div class="code-block">wget -q https://stable.apt.packages.minaprotocol.com/repo-signing-key.gpg -O /etc/apt/trusted.gpg.d/minaprotocol.gpg
                             <button class="copy-button" onclick="copyToClipboard('wget -q https://stable.apt.packages.minaprotocol.com/repo-signing-key.gpg -O /etc/apt/trusted.gpg.d/minaprotocol.gpg', this)">Copy</button>
                         </div>
+                        <p>Signing key fingerprint: <code>2A4A 3C2E A717 4128 2514  B333 5EFF 11C0 EF0B EEC8</code> (RSA 4096, valid until 2028-11-29). To check the downloaded key, run <code>gpg --show-keys /etc/apt/trusted.gpg.d/minaprotocol.gpg</code>.</p>
+                        <p><strong>The signing key changed on 2026-12-01.</strong> If <code>apt-get update</code> shows <code>NO_PUBKEY 5EFF11C0EF0BEEC8</code>, run the command above again. It replaces the old key <code>386E 9DAC 3787 26A4 8ED5  CE56 ADB3 0D9A CE02 F414</code>.</p>
                         
                         <p>Update package cache after adding the key:</p>
                         <div class="code-block">apt-get update

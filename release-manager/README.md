@@ -78,7 +78,7 @@ release-manager publish \
   --source-folder _debs \
   --debian-repo stable.apt.packages.minaprotocol.com \
   --channel stable \
-  --debian-sign-key 386E9DAC378726A48ED5CE56ADB30D9ACE02F414 \
+  --debian-sign-key 2A4A3C2EA71741282514B3335EFF11C0EF0BEEC8 \
   --verify
 ```
 
