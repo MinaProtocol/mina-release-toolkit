@@ -120,20 +120,24 @@ impl DebianVerifier {
         // Update package lists
         script.push("apt-get update".to_string());
 
-        // Add repository if signed
+        // Add repository. A signed repository is added with its published key, so
+        // apt checks the InRelease signature (the same steps as the repository pages).
         if self.config.signed {
-            script.push("apt-get install -y curl gnupg2".to_string());
+            script.push("apt-get install -y wget ca-certificates".to_string());
             script.push(format!(
-                "curl -fsSL https://{}/keys/minaprotocol.asc | apt-key add -",
+                "wget -q https://{}/repo-signing-key.gpg -O /etc/apt/trusted.gpg.d/minaprotocol.gpg",
                 self.config.repo
             ));
+            script.push(format!(
+                "echo 'deb https://{} {} {}' | tee /etc/apt/sources.list.d/mina.list",
+                self.config.repo, self.config.codename, self.config.channel
+            ));
+        } else {
+            script.push(format!(
+                "echo 'deb [trusted=yes] https://{} {} {}' | tee /etc/apt/sources.list.d/mina.list",
+                self.config.repo, self.config.codename, self.config.channel
+            ));
         }
-
-        // Add repository
-        script.push(format!(
-            "echo 'deb [trusted=yes] https://{} {} {}' | tee /etc/apt/sources.list.d/mina.list",
-            self.config.repo, self.config.codename, self.config.channel
-        ));
 
         // Update package lists again
         script.push("apt-get update".to_string());
@@ -430,6 +434,44 @@ mod tests {
 
         let verifier = DockerVerifier::new(config);
         assert!(verifier.validate_config().is_ok());
+    }
+
+    fn verify_config(repo: &str, signed: bool) -> DebianVerifyConfig {
+        DebianVerifyConfig {
+            package: "mina-daemon".to_string(),
+            version: "1.0.0".to_string(),
+            repo: repo.to_string(),
+            codename: "noble".to_string(),
+            channel: "stable".to_string(),
+            signed,
+        }
+    }
+
+    #[test]
+    fn test_verification_script_signed_repo_checks_signature() {
+        let config = verify_config("stable.apt.packages.minaprotocol.com", true);
+        let script = DebianVerifier::new(config).build_verification_script();
+
+        assert!(script.contains(
+            "wget -q https://stable.apt.packages.minaprotocol.com/repo-signing-key.gpg \
+             -O /etc/apt/trusted.gpg.d/minaprotocol.gpg"
+        ));
+        assert!(
+            script.contains("echo 'deb https://stable.apt.packages.minaprotocol.com noble stable'")
+        );
+        assert!(!script.contains("trusted=yes"));
+        assert!(!script.contains("apt-key"));
+    }
+
+    #[test]
+    fn test_verification_script_unsigned_repo_is_trusted() {
+        let config = verify_config("packages.o1test.net", false);
+        let script = DebianVerifier::new(config).build_verification_script();
+
+        assert!(
+            script.contains("echo 'deb [trusted=yes] https://packages.o1test.net noble stable'")
+        );
+        assert!(!script.contains("repo-signing-key.gpg"));
     }
 
     #[test]
