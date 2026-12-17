@@ -52,7 +52,7 @@ jobs:
             target: aarch64-unknown-linux-musl
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: recursive
 
@@ -60,12 +60,12 @@ jobs:
         # Static-linking against musl removes the glibc floor entirely:
         # one binary that runs on any Linux of that arch. The five crates
         # already use rustls (no OpenSSL link), so musl Just Works.
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable, 2026-12-10
         with:
           targets: ${{ matrix.target }}
 
       - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: |
             release-manager
@@ -133,7 +133,7 @@ jobs:
           ./x/usr/bin/buildkite-cache-manager --version
           file ./x/usr/bin/buildkite-cache-manager | grep -qE "static(ally|-pie) linked"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: deb-${{ matrix.arch }}
           path: out/mina-release-toolkit_${{ steps.ver.outputs.version }}_${{ matrix.arch }}.deb
@@ -152,13 +152,13 @@ jobs:
       id-token: write   # OIDC token for AWS (the role trusts only the environment `release` of this repo)
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Strip leading `v` from tag for the Debian version string
         id: ver
         run: echo "version=${GITHUB_REF_NAME#v}" >> "${GITHUB_OUTPUT}"
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: deb-*
           path: out
@@ -198,7 +198,7 @@ jobs:
           EOF
 
       - name: Create GitHub Release and upload .deb
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           # Auto-generated commit-summary notes; our `body` is appended.
           generate_release_notes: true
@@ -225,12 +225,30 @@ jobs:
       # upload, and the direct call is one line + one install step.
 
       - name: Set up Ruby for deb-s3
-        uses: ruby/setup-ruby@v1
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           ruby-version: '3.2'
 
       - name: Install deb-s3
-        run: sudo gem install deb-s3
+        # The MinaProtocol fork, not the upstream gem: the release tooling in
+        # this organisation is built against it, and the AWS role's rights
+        # fit its lock behaviour.
+        #
+        # Pinned to a reviewed commit (the one mina-provision uses). This code
+        # later runs with the AWS credentials, so a new commit on the fork's
+        # master must not reach a release without a change here.
+        env:
+          DEB_S3_COMMIT: 1f3bfb6f51d991bf40e672f65c9e65675ef785c9
+        run: |
+          set -euo pipefail
+          git init -q /tmp/deb-s3
+          cd /tmp/deb-s3
+          git fetch -q --depth 1 https://github.com/MinaProtocol/deb-s3.git "$DEB_S3_COMMIT"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$DEB_S3_COMMIT"
+          echo "deb-s3 at $(git rev-parse HEAD)"
+          gem build deb-s3.gemspec
+          sudo gem install ./deb-s3-*.gem
 
       - name: AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
