@@ -6,6 +6,7 @@ pub mod promote;
 pub mod publish;
 pub mod publish_from_cache;
 pub mod pull;
+pub mod release_window;
 pub mod reversion;
 pub mod validate;
 pub mod verify;

@@ -30,6 +30,12 @@ shell-escape = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
 sha2 = "0.10"
 hex = "0.4"
+# Environment secrets for the GitHub API are libsodium sealed boxes; this is
+# the pure-Rust implementation, so the musl static build needs no C library.
+crypto_box = { version = "0.9.1", features = ["seal"] }
+base64 = "0.22"
+rpassword = "7.3"
+zeroize = "1.7"
 
 [dependencies.reqwest]
 version = "0.11"
