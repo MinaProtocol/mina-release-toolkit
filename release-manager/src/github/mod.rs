@@ -5,7 +5,6 @@
 //! secret values itself, the way GitHub requires (a libsodium sealed box to the
 //! environment's public key).
 
-mod api_error_body;
 mod client;
 pub mod config;
 mod error;

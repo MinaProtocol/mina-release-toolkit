@@ -38,8 +38,8 @@ impl SecretValue {
         Ok(Self(value))
     }
 
-    pub fn expose(&self) -> &[u8] {
-        self.0.as_bytes()
+    pub fn expose(&self) -> &str {
+        &self.0
     }
 }
 
@@ -56,7 +56,7 @@ mod tests {
     #[test]
     fn drops_the_line_ending() {
         let value = SecretValue::new("dckr_pat_x\r\n".to_string()).unwrap();
-        assert_eq!(value.expose(), b"dckr_pat_x");
+        assert_eq!(value.expose(), "dckr_pat_x");
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use thiserror::Error;
 
+use crate::docker_hub::DockerHubError;
 use crate::github::GithubError;
 use crate::release_window::ReleaseWindowError;
 
@@ -42,4 +43,7 @@ pub enum ManagerError {
 
     #[error(transparent)]
     ReleaseWindow(#[from] ReleaseWindowError),
+
+    #[error(transparent)]
+    DockerHub(#[from] DockerHubError),
 }

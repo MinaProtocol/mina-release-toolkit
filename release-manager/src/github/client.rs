@@ -1,15 +1,21 @@
 use std::env;
+use std::time::Duration;
 
-use reqwest::{Client, Method, RequestBuilder, Response, StatusCode, Url};
+use reqwest::{Client, Method, RequestBuilder, StatusCode, Url};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
-use super::api_error_body::ApiErrorBody;
+use crate::http_api::ApiFailure;
+
 use super::config::{API_VERSION, GH_TOKEN_ENV, GITHUB_TOKEN_ENV, USER_AGENT};
 use super::{
     EnvironmentPublicKey, GithubError, Repository, SealedSecret, SecretMetadata, WorkflowDispatch,
     WorkflowRun, WorkflowRunList,
 };
+
+/// Longest a single request may take, so a stalled connection cannot keep
+/// the secret stored.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How many recent runs to read when looking for a new one.
 const RUNS_PER_PAGE: &str = "30";
@@ -28,7 +34,10 @@ impl GithubClient {
         if api_url.cannot_be_a_base() {
             return Err(invalid());
         }
-        let http = Client::builder().user_agent(USER_AGENT).build()?;
+        let http = Client::builder()
+            .user_agent(USER_AGENT)
+            .timeout(REQUEST_TIMEOUT)
+            .build()?;
         Ok(Self {
             http,
             api_url,
@@ -68,7 +77,7 @@ impl GithubClient {
         if response.status() == StatusCode::NOT_FOUND {
             return Ok(None);
         }
-        let response = Self::check(Method::GET, &url, response).await?;
+        let response = ApiFailure::check(&Method::GET, &url, response).await?;
         Ok(Some(response.json().await?))
     }
 
@@ -95,7 +104,7 @@ impl GithubClient {
         if response.status() == StatusCode::NOT_FOUND {
             return Ok(());
         }
-        Self::check(Method::DELETE, &url, response).await?;
+        ApiFailure::check(&Method::DELETE, &url, response).await?;
         Ok(())
     }
 
@@ -141,7 +150,7 @@ impl GithubClient {
     ) -> Result<(), GithubError> {
         let url = self.repo_url(repo, &["actions", "runs", &run_id.to_string(), "cancel"])?;
         let response = self.request(Method::POST, url.clone()).send().await?;
-        Self::check(Method::POST, &url, response).await?;
+        ApiFailure::check(&Method::POST, &url, response).await?;
         Ok(())
     }
 
@@ -183,7 +192,7 @@ impl GithubClient {
 
     async fn get_json<T: DeserializeOwned>(&self, url: Url) -> Result<T, GithubError> {
         let response = self.request(Method::GET, url.clone()).send().await?;
-        let response = Self::check(Method::GET, &url, response).await?;
+        let response = ApiFailure::check(&Method::GET, &url, response).await?;
         Ok(response.json().await?)
     }
 
@@ -198,26 +207,8 @@ impl GithubClient {
             .json(body)
             .send()
             .await?;
-        Self::check(method, &url, response).await?;
+        ApiFailure::check(&method, &url, response).await?;
         Ok(())
-    }
-
-    /// Turns an error status into `GithubError::Api`, with GitHub's message.
-    async fn check(method: Method, url: &Url, response: Response) -> Result<Response, GithubError> {
-        let status = response.status();
-        if status.is_success() {
-            return Ok(response);
-        }
-        let text = response.text().await.unwrap_or_default();
-        let message = serde_json::from_str::<ApiErrorBody>(&text)
-            .map(|body| body.message)
-            .unwrap_or(text);
-        Err(GithubError::Api {
-            method: method.to_string(),
-            path: url.path().to_string(),
-            status: status.as_u16(),
-            message,
-        })
     }
 }
 

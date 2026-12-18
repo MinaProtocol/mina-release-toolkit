@@ -59,6 +59,7 @@ The tool respects the following environment variables:
 - `RUST_LOG`: Log level (default: `info`)
 - `GH_TOKEN`, or else `GITHUB_TOKEN`: GitHub token for `release-window`
 - `GITHUB_API_URL`: GitHub API base URL for `release-window` (default: `https://api.github.com`)
+- `DOCKER_HUB_API_URL`: Docker Hub API base URL for `release-window` (default: `https://hub.docker.com`)
 
 ## Usage
 
@@ -384,14 +385,30 @@ GH_TOKEN=$(gh auth token) release-manager release-window \
   --ref develop \
   --input mina_version=4.0.5 \
   --input mina_deb_version=4.0.5-bbb1ad8 \
-  --revoke-url https://app.docker.com/settings/personal-access-tokens
+  --docker-hub-user <docker-hub-user> \
+  --docker-hub-token-label lightnet-release-4.0.5
 ```
 
 The value can also be piped in, for example from a password manager; the first
-line of standard input is used. Deleting the secret does not make the
-credential useless: revoke it where it was issued when the command finishes. If
-the command cannot confirm that the secret is gone, it fails with
-`SECRET LEFT BEHIND`: delete the secret by hand.
+line of standard input is used. If the command cannot confirm that the secret
+is gone, it fails with `SECRET LEFT BEHIND`: delete the secret by hand.
+
+Deleting the secret does not make the credential useless. For a Docker Hub
+personal access token, `--docker-hub-user` and `--docker-hub-token-label` switch
+it off as well:
+
+- Before the release starts, the command logs in to Docker Hub with the token
+  and looks up the one active token with that label. A wrong token or label,
+  or a token that Docker Hub does not let list tokens, stops the command
+  before anything is stored in GitHub.
+- When the release ends, whatever the outcome, it switches that token off
+  (`PATCH /v2/access-tokens/{uuid}` with `is_active: false`) and checks that
+  the token no longer logs in. If it still does, the label named a different
+  token: that one is switched back on and the command fails.
+
+Give each release its own token with a unique label. Switched-off tokens stay
+listed in Docker Hub until you delete them. For any other credential, pass
+`--revoke-url` instead and revoke it by hand when the command reminds you.
 
 The workflow job that uses the credential must run in the given environment
 (`environment: dockerhub-release`), and the environment should allow only the
@@ -484,6 +501,8 @@ src/
 ├── artifacts.rs     # Artifact handling functions
 ├── utils.rs         # Utility functions
 ├── github/          # GitHub REST API client: environment secrets, workflow runs
+├── docker_hub/      # Docker Hub API client: switching off an access token
+├── http_api/        # Error handling shared by the API clients
 ├── release_window/  # Credential that exists only for one release run
 └── commands/        # Command implementations
     ├── mod.rs

@@ -1,6 +1,7 @@
 use thiserror::Error;
 
 use super::config::{GH_TOKEN_ENV, GITHUB_TOKEN_ENV};
+use crate::http_api::ApiFailure;
 
 /// Errors of the GitHub API client.
 #[derive(Error, Debug)]
@@ -17,13 +18,8 @@ pub enum GithubError {
     #[error("invalid GitHub API URL {0:?}")]
     InvalidApiUrl(String),
 
-    #[error("GitHub API {method} {path} returned {status}: {message}")]
-    Api {
-        method: String,
-        path: String,
-        status: u16,
-        message: String,
-    },
+    #[error("GitHub API {0}")]
+    Api(#[from] ApiFailure),
 
     #[error("HTTP request to GitHub failed: {0}")]
     Http(#[from] reqwest::Error),

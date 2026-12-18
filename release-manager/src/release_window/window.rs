@@ -35,7 +35,7 @@ impl ReleaseWindow {
     /// any release error, because it needs action now.
     pub async fn run(
         &self,
-        value: SecretValue,
+        value: &SecretValue,
         interrupt: &mut Interrupt,
     ) -> Result<WorkflowRun, ReleaseWindowError> {
         let release = self.release(value, interrupt).await;
@@ -50,7 +50,7 @@ impl ReleaseWindow {
 
     async fn release(
         &self,
-        value: SecretValue,
+        value: &SecretValue,
         interrupt: &mut Interrupt,
     ) -> Result<WorkflowRun, ReleaseWindowError> {
         until_interrupted(interrupt, self.open(value)).await?;
@@ -78,7 +78,7 @@ impl ReleaseWindow {
     }
 
     /// Stores the secret and checks that GitHub has the new value.
-    async fn open(&self, value: SecretValue) -> Result<(), ReleaseWindowError> {
+    async fn open(&self, value: &SecretValue) -> Result<(), ReleaseWindowError> {
         let before = self
             .client
             .environment_secret(&self.repo, &self.environment, &self.secret_name)
@@ -93,8 +93,7 @@ impl ReleaseWindow {
             .client
             .environment_public_key(&self.repo, &self.environment)
             .await?;
-        let sealed = key.seal(value.expose())?;
-        drop(value);
+        let sealed = key.seal(value.expose().as_bytes())?;
         self.client
             .put_environment_secret(&self.repo, &self.environment, &self.secret_name, &sealed)
             .await?;

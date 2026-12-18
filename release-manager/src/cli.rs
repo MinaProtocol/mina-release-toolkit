@@ -521,8 +521,23 @@ pub struct ReleaseWindowArgs {
     pub inputs: Vec<crate::github::WorkflowInput>,
 
     /// Where to revoke the credential afterwards, printed as a reminder
+    /// when it is not switched off by this command
     #[arg(long)]
     pub revoke_url: Option<String>,
+
+    /// The value is a Docker Hub personal access token of this user: switch
+    /// it off when the release ends. Needs --docker-hub-token-label
+    #[arg(long, requires = "docker_hub_token_label")]
+    pub docker_hub_user: Option<String>,
+
+    /// Label of that token in Docker Hub; it must be unique among the user's
+    /// active tokens. Checked before the release starts
+    #[arg(long, requires = "docker_hub_user")]
+    pub docker_hub_token_label: Option<String>,
+
+    /// Docker Hub API base URL
+    #[arg(long, env = crate::docker_hub::config::DOCKER_HUB_API_URL_ENV, default_value = crate::docker_hub::config::DEFAULT_API_URL)]
+    pub docker_hub_api_url: String,
 
     /// Seconds between two status reads
     #[arg(long, default_value_t = 15)]

@@ -161,7 +161,7 @@ fn value() -> SecretValue {
 
 async fn run_window(server: &MockServer) -> Result<WorkflowRun, ReleaseWindowError> {
     let (_sender, mut interrupt) = Interrupt::manual();
-    window(server).run(value(), &mut interrupt).await
+    window(server).run(&value(), &mut interrupt).await
 }
 
 #[tokio::test]
@@ -266,13 +266,27 @@ async fn interrupt_cancels_the_run_and_deletes_the_secret() {
     deletes_secret(&server, 1).await;
 
     let (sender, mut interrupt) = Interrupt::manual();
-    let window = window(&server);
+    let mut window = window(&server);
+    window.poll.run_timeout = Duration::from_secs(30);
+    let value = value();
+    // Interrupt once the run is being watched, however slow the setup is.
     let interrupt_soon = async {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        while !server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .any(|request| request.url.path() == RUN)
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         sender.send(true).unwrap();
     };
-    let (result, ()) = tokio::join!(window.run(value(), &mut interrupt), interrupt_soon);
-    assert!(matches!(result, Err(ReleaseWindowError::Interrupted)));
+    let (result, ()) = tokio::join!(window.run(&value, &mut interrupt), interrupt_soon);
+    assert!(
+        matches!(result, Err(ReleaseWindowError::Interrupted)),
+        "{result:?}"
+    );
 }
 
 #[tokio::test]
