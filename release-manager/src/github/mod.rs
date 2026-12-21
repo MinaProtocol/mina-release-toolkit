@@ -1,9 +1,10 @@
 //! A small client for the parts of the GitHub REST API that a release needs:
-//! environment secrets and workflow runs.
+//! environment secrets, workflow runs and one file of the repository.
 //!
-//! It talks to the API directly (no `gh` or other program) and encrypts
-//! secret values itself, the way GitHub requires (a libsodium sealed box to the
-//! environment's public key).
+//! It talks to the API directly and encrypts secret values itself, the way
+//! GitHub requires (a libsodium sealed box to the environment's public key).
+//! The `gh` CLI is used only to borrow its login token when no token variable
+//! is set.
 
 mod client;
 pub mod config;

@@ -6,7 +6,11 @@ use crate::http_api::ApiFailure;
 /// Errors of the GitHub API client.
 #[derive(Error, Debug)]
 pub enum GithubError {
-    #[error("no GitHub token: set {} or {}", GH_TOKEN_ENV, GITHUB_TOKEN_ENV)]
+    #[error(
+        "no GitHub token: set {} or {}, or log in with `gh auth login`",
+        GH_TOKEN_ENV,
+        GITHUB_TOKEN_ENV
+    )]
     MissingToken,
 
     #[error("invalid repository {0:?}: expected owner/name")]

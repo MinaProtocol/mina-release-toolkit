@@ -57,7 +57,7 @@ The tool respects the following environment variables:
 - `HETZNER_HOST`: Hetzner storage host (default: `u434410-sub2.your-storagebox.de`)
 - `HETZNER_KEY`: Path to Hetzner SSH key (default: `~/.ssh/id_rsa`)
 - `RUST_LOG`: Log level (default: `info`)
-- `GH_TOKEN`, or else `GITHUB_TOKEN`: GitHub token for `release-window`
+- `GH_TOKEN`, or else `GITHUB_TOKEN`: GitHub token for `release-window` (else `gh auth token`)
 - `GITHUB_API_URL`: GitHub API base URL for `release-window` (default: `https://api.github.com`)
 - `DOCKER_HUB_API_URL`: Docker Hub API base URL for `release-window` (default: `https://hub.docker.com`)
 
@@ -366,53 +366,72 @@ also be a local image ID (`sha256:<hex>`), which another job cannot re-point.
 #### Release window
 
 Run one GitHub release workflow with a credential that GitHub holds only for
-that run. The command asks for the value (without echo), stores it as a secret
-of a GitHub environment, checks that the new value is there, starts the
-workflow and waits for it. Then it deletes the secret and checks that it is
-gone, also when the run fails, times out or you press Ctrl-C; a run that is
-still going is cancelled first. It talks to the GitHub API directly and
-encrypts the value itself (a libsodium sealed box), so it needs no `gh` or other
-program.
+that run. The command asks for the credential, stores it as secrets of a GitHub
+environment, checks that the new values are there, starts the workflow and
+waits for it. Then it deletes the secrets and checks that they are gone, also
+when the run fails, times out or you press Ctrl-C; a run that is still going
+is cancelled first. It talks to the GitHub API directly and encrypts the
+values itself (a libsodium sealed box).
 
-```bash
-# The GitHub token must be allowed to manage the repository's environment
-# secrets and to run its workflows (a repository admin's token).
-GH_TOKEN=$(gh auth token) release-manager release-window \
-  --repo o1-labs/mina-lightnet-docker \
-  --environment dockerhub-release \
-  --secret DOCKER_HUB_PASSWORD \
-  --workflow build-release.yml \
-  --ref develop \
-  --input mina_version=4.0.5 \
-  --input mina_deb_version=4.0.5-bbb1ad8 \
-  --docker-hub-user <docker-hub-user> \
-  --docker-hub-token-label lightnet-release-4.0.5
+What a release uses comes from the repository's own
+`.github/release-window.toml`, read from its default branch:
+
+```toml
+[release]                         # profile name, chosen with --profile (default: release)
+environment = "dockerhub-release" # GitHub environment that holds the secrets
+workflow = "build-release.yml"    # workflow file name or id
+ref = "develop"                   # branch or tag the run starts from
+ask = ["mina_version", "mina_deb_version"]  # inputs asked for before the start
+
+[release.inputs]                  # optional: fixed inputs, and the answer offered for an asked one
+archs = "amd64,arm64"
+
+[release.docker_hub]              # a Docker Hub user and access token ...
+user_secret = "DOCKER_HUB_USER"
+token_secret = "DOCKER_HUB_PASSWORD"
+token_label = "lightnet-release"
+
+[npm]                             # ... or one secret value
+environment = "npm"
+workflow = "publish.yml"
+ref = "main"
+secret = "NPM_TOKEN"
+revoke_url = "https://www.npmjs.com/settings/tokens"  # printed as a reminder
 ```
 
-The value can also be piped in, for example from a password manager; the first
-line of standard input is used. If the command cannot confirm that the secret
-is gone, it fails with `SECRET LEFT BEHIND`: delete the secret by hand.
+```bash
+release-manager release-window o1-labs/mina-lightnet-docker
+release-manager release-window o1-labs/mina-lightnet-docker --profile prerelease --input mina_release=beta
+```
 
-Deleting the secret does not make the credential useless. For a Docker Hub
-personal access token, `--docker-hub-user` and `--docker-hub-token-label` switch
-it off as well:
+- An input given with `--input key=value` wins over the profile and is not
+  asked for. An empty answer takes the profile's value, if it has one.
+- The GitHub token comes from `GH_TOKEN`, `GITHUB_TOKEN`, or else `gh auth
+  token`. It must be allowed to manage the repository's environment secrets
+  and to run its workflows (a repository admin's token).
+- `--profile-file <path>` reads the profiles from a local file instead, to try
+  a change before it is merged.
+- Answers can also be piped in, one line each, in the order asked: inputs,
+  then the user, then the secret value.
+- If the command cannot confirm that a secret is gone, it fails with `SECRET
+  LEFT BEHIND`: delete it by hand.
 
-- Before the release starts, the command logs in to Docker Hub with the token
-  and looks up the one active token with that label. A wrong token or label,
-  or a token that Docker Hub does not let list tokens, stops the command
-  before anything is stored in GitHub.
+Deleting the secrets does not make the credential useless. With
+`[<profile>.docker_hub]` the token is switched off as well:
+
+- Before anything is stored in GitHub, the command logs in to Docker Hub with
+  the user and token and looks up the one active token labelled
+  `token_label`. A wrong user, token or label, or a token that Docker Hub does
+  not let list tokens, stops the command there.
 - When the release ends, whatever the outcome, it switches that token off
   (`PATCH /v2/access-tokens/{uuid}` with `is_active: false`) and checks that
   the token no longer logs in. If it still does, the label named a different
   token: that one is switched back on and the command fails.
 
-Give each release its own token with a unique label. Switched-off tokens stay
-listed in Docker Hub until you delete them. For any other credential, pass
-`--revoke-url` instead and revoke it by hand when the command reminds you.
-
-The workflow job that uses the credential must run in the given environment
-(`environment: dockerhub-release`), and the environment should allow only the
-release branches.
+Create a new token for each release with the profile's label; the earlier
+ones are switched off, so the label stays unique among the active tokens.
+Switched-off tokens stay listed in Docker Hub until you delete them. For a
+single `secret`, revoke the credential by hand when the command reminds you.
 
 #### Fix
 
@@ -503,7 +522,7 @@ src/
 ├── github/          # GitHub REST API client: environment secrets, workflow runs
 ├── docker_hub/      # Docker Hub API client: switching off an access token
 ├── http_api/        # Error handling shared by the API clients
-├── release_window/  # Credential that exists only for one release run
+├── release_window/  # Release profiles; credential that exists only for one release run
 └── commands/        # Command implementations
     ├── mod.rs
     ├── publish.rs
