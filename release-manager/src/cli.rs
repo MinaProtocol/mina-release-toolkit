@@ -492,3 +492,66 @@ pub struct DockerVerifyArgs {
     #[arg(long)]
     pub no_pull: bool,
 }
+
+#[derive(Args)]
+pub struct ReleaseWindowArgs {
+    /// Repository that runs the release: owner/name
+    #[arg(long)]
+    pub repo: crate::github::Repository,
+
+    /// GitHub environment that holds the secret during the run
+    #[arg(long)]
+    pub environment: String,
+
+    /// Name of the secret, as the workflow reads it. Its value is read
+    /// without echo from the terminal, or from standard input when piped
+    #[arg(long)]
+    pub secret: String,
+
+    /// Workflow to dispatch: file name (e.g. build-release.yml) or id
+    #[arg(long)]
+    pub workflow: String,
+
+    /// Branch or tag to run the workflow from
+    #[arg(long = "ref")]
+    pub git_ref: String,
+
+    /// Workflow input as key=value; repeat for several
+    #[arg(long = "input")]
+    pub inputs: Vec<crate::github::WorkflowInput>,
+
+    /// Where to revoke the credential afterwards, printed as a reminder
+    /// when it is not switched off by this command
+    #[arg(long)]
+    pub revoke_url: Option<String>,
+
+    /// The value is a Docker Hub personal access token of this user: switch
+    /// it off when the release ends. Needs --docker-hub-token-label
+    #[arg(long, requires = "docker_hub_token_label")]
+    pub docker_hub_user: Option<String>,
+
+    /// Label of that token in Docker Hub; it must be unique among the user's
+    /// active tokens. Checked before the release starts
+    #[arg(long, requires = "docker_hub_user")]
+    pub docker_hub_token_label: Option<String>,
+
+    /// Docker Hub API base URL
+    #[arg(long, env = crate::docker_hub::config::DOCKER_HUB_API_URL_ENV, default_value = crate::docker_hub::config::DEFAULT_API_URL)]
+    pub docker_hub_api_url: String,
+
+    /// Seconds between two status reads
+    #[arg(long, default_value_t = 15)]
+    pub poll_seconds: u64,
+
+    /// Seconds the dispatched run may take to appear
+    #[arg(long, default_value_t = 120)]
+    pub appear_timeout_seconds: u64,
+
+    /// Minutes the run may take to complete; it is cancelled after that
+    #[arg(long, default_value_t = 180)]
+    pub run_timeout_minutes: u64,
+
+    /// GitHub API base URL
+    #[arg(long, env = crate::github::config::GITHUB_API_URL_ENV, default_value = crate::github::config::DEFAULT_API_URL)]
+    pub api_url: String,
+}

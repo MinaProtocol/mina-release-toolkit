@@ -25,6 +25,8 @@ Main capabilities:
 - VERIFY: Verify that artifacts are correctly published in target channels/registries
 - FIX: Repair Debian repository manifests when needed
 - PERSIST: Archive artifacts to long-term storage backends
+- RELEASE-WINDOW: Run one GitHub release workflow with a credential that is
+  stored for that run only
 
 Supported artifacts: mina-daemon, mina-archive, mina-rosetta, mina-logproc
 Supported networks: devnet, mainnet
@@ -66,6 +68,9 @@ enum Commands {
     /// Promote or verify fully-named docker image references
     #[command(subcommand)]
     Docker(DockerCommand),
+    /// Run one GitHub release workflow with a credential stored only for
+    /// that run: set as an environment secret, checked, deleted afterwards
+    ReleaseWindow(ReleaseWindowArgs),
 }
 
 #[tokio::main]
@@ -92,6 +97,7 @@ async fn main() -> ManagerResult<()> {
         Commands::Progress(args) => commands::progress::execute(args).await,
         Commands::Docker(DockerCommand::Promote(args)) => commands::docker::promote(args).await,
         Commands::Docker(DockerCommand::Verify(args)) => commands::docker::verify(args).await,
+        Commands::ReleaseWindow(args) => commands::release_window::execute(args).await,
     };
 
     match result {

@@ -1,5 +1,9 @@
 use thiserror::Error;
 
+use crate::docker_hub::DockerHubError;
+use crate::github::GithubError;
+use crate::release_window::ReleaseWindowError;
+
 pub type ManagerResult<T> = Result<T, ManagerError>;
 
 #[derive(Error, Debug)]
@@ -33,4 +37,13 @@ pub enum ManagerError {
 
     #[error("Unknown artifact: {0}")]
     UnknownArtifact(String),
+
+    #[error(transparent)]
+    Github(#[from] GithubError),
+
+    #[error(transparent)]
+    ReleaseWindow(#[from] ReleaseWindowError),
+
+    #[error(transparent)]
+    DockerHub(#[from] DockerHubError),
 }
