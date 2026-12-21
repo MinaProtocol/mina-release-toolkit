@@ -495,45 +495,24 @@ pub struct DockerVerifyArgs {
 
 #[derive(Args)]
 pub struct ReleaseWindowArgs {
-    /// Repository that runs the release: owner/name
-    #[arg(long)]
+    /// Repository that runs the release: owner/name. Its
+    /// .github/release-window.toml says which environment, workflow, branch
+    /// and secrets the release uses
     pub repo: crate::github::Repository,
 
-    /// GitHub environment that holds the secret during the run
+    /// Profile (table) of that file to use
+    #[arg(long, default_value = crate::release_window::DEFAULT_PROFILE)]
+    pub profile: String,
+
+    /// Read the profiles from this local file instead of the repository's
+    /// default branch, for example to try a change before it is merged
     #[arg(long)]
-    pub environment: String,
+    pub profile_file: Option<std::path::PathBuf>,
 
-    /// Name of the secret, as the workflow reads it. Its value is read
-    /// without echo from the terminal, or from standard input when piped
-    #[arg(long)]
-    pub secret: String,
-
-    /// Workflow to dispatch: file name (e.g. build-release.yml) or id
-    #[arg(long)]
-    pub workflow: String,
-
-    /// Branch or tag to run the workflow from
-    #[arg(long = "ref")]
-    pub git_ref: String,
-
-    /// Workflow input as key=value; repeat for several
+    /// Workflow input as key=value, over the profile's; an input given here
+    /// is not asked for. Repeat for several
     #[arg(long = "input")]
     pub inputs: Vec<crate::github::WorkflowInput>,
-
-    /// Where to revoke the credential afterwards, printed as a reminder
-    /// when it is not switched off by this command
-    #[arg(long)]
-    pub revoke_url: Option<String>,
-
-    /// The value is a Docker Hub personal access token of this user: switch
-    /// it off when the release ends. Needs --docker-hub-token-label
-    #[arg(long, requires = "docker_hub_token_label")]
-    pub docker_hub_user: Option<String>,
-
-    /// Label of that token in Docker Hub; it must be unique among the user's
-    /// active tokens. Checked before the release starts
-    #[arg(long, requires = "docker_hub_user")]
-    pub docker_hub_token_label: Option<String>,
 
     /// Docker Hub API base URL
     #[arg(long, env = crate::docker_hub::config::DOCKER_HUB_API_URL_ENV, default_value = crate::docker_hub::config::DEFAULT_API_URL)]

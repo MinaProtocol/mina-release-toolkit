@@ -2,23 +2,22 @@ use std::collections::HashSet;
 use std::future::Future;
 
 use crate::github::{
-    GithubClient, Repository, RunConclusion, WorkflowDispatch, WorkflowInput, WorkflowRun,
+    EnvironmentPublicKey, GithubClient, Repository, RunConclusion, WorkflowDispatch, WorkflowInput,
+    WorkflowRun,
 };
 
-use super::{Interrupt, PollSettings, ReleaseWindowError, SecretValue};
+use super::{Interrupt, PollSettings, ReleaseWindowError, WindowSecret};
 
 /// How often closing tries to delete the secret before giving up.
 const DELETE_ATTEMPTS: u32 = 3;
 
-/// One release run with its credential, from storing the secret to deleting
-/// it.
+/// One release run with its credential, from storing the secrets to deleting
+/// them.
 pub struct ReleaseWindow {
     pub client: GithubClient,
     pub repo: Repository,
-    /// GitHub environment that holds the secret.
+    /// GitHub environment that holds the secrets.
     pub environment: String,
-    /// Name of the secret, as the workflow reads it.
-    pub secret_name: String,
     /// Workflow file name (for example `build-release.yml`) or id.
     pub workflow: String,
     /// Branch or tag the run starts from.
@@ -28,18 +27,18 @@ pub struct ReleaseWindow {
 }
 
 impl ReleaseWindow {
-    /// Stores `value`, runs the workflow, and deletes the secret again
-    /// whatever happened. Returns the successful run.
+    /// Stores `secrets`, runs the workflow, and deletes every one of them
+    /// again whatever happened. Returns the successful run.
     ///
-    /// When the secret cannot be confirmed deleted, that error wins over
-    /// any release error, because it needs action now.
+    /// When a secret cannot be confirmed deleted, that error wins over any
+    /// release error, because it needs action now.
     pub async fn run(
         &self,
-        value: &SecretValue,
+        secrets: &[WindowSecret],
         interrupt: &mut Interrupt,
     ) -> Result<WorkflowRun, ReleaseWindowError> {
-        let release = self.release(value, interrupt).await;
-        if let Err(close_error) = self.close().await {
+        let release = self.release(secrets, interrupt).await;
+        if let Err(close_error) = self.close(secrets).await {
             if let Err(release_error) = &release {
                 eprintln!(" ❌  The release failed as well: {release_error}");
             }
@@ -50,10 +49,10 @@ impl ReleaseWindow {
 
     async fn release(
         &self,
-        value: &SecretValue,
+        secrets: &[WindowSecret],
         interrupt: &mut Interrupt,
     ) -> Result<WorkflowRun, ReleaseWindowError> {
-        until_interrupted(interrupt, self.open(value)).await?;
+        until_interrupted(interrupt, self.open(secrets)).await?;
         let known = until_interrupted(interrupt, self.run_ids()).await?;
         until_interrupted(interrupt, self.dispatch()).await?;
         let run = until_interrupted(interrupt, self.new_run(&known)).await?;
@@ -77,79 +76,105 @@ impl ReleaseWindow {
         Ok(finished)
     }
 
-    /// Stores the secret and checks that GitHub has the new value.
-    async fn open(&self, value: &SecretValue) -> Result<(), ReleaseWindowError> {
-        let before = self
-            .client
-            .environment_secret(&self.repo, &self.environment, &self.secret_name)
-            .await?;
-        if before.is_some() {
-            println!(
-                " ⚠️  {} already exists in environment {}: replacing it; it is deleted at the end",
-                self.secret_name, self.environment
-            );
-        }
+    /// Stores every secret and checks that GitHub has each new value.
+    async fn open(&self, secrets: &[WindowSecret]) -> Result<(), ReleaseWindowError> {
         let key = self
             .client
             .environment_public_key(&self.repo, &self.environment)
             .await?;
-        let sealed = key.seal(value.expose().as_bytes())?;
+        for secret in secrets {
+            self.store(&key, secret).await?;
+        }
+        Ok(())
+    }
+
+    async fn store(
+        &self,
+        key: &EnvironmentPublicKey,
+        secret: &WindowSecret,
+    ) -> Result<(), ReleaseWindowError> {
+        let before = self
+            .client
+            .environment_secret(&self.repo, &self.environment, &secret.name)
+            .await?;
+        if before.is_some() {
+            println!(
+                " ⚠️  {} already exists in environment {}: replacing it; it is deleted at the end",
+                secret.name, self.environment
+            );
+        }
+        let sealed = key.seal(secret.value.expose().as_bytes())?;
         self.client
-            .put_environment_secret(&self.repo, &self.environment, &self.secret_name, &sealed)
+            .put_environment_secret(&self.repo, &self.environment, &secret.name, &sealed)
             .await?;
 
         let after = self
             .client
-            .environment_secret(&self.repo, &self.environment, &self.secret_name)
+            .environment_secret(&self.repo, &self.environment, &secret.name)
             .await?;
         match after {
             Some(after) if after.is_newer_than(before.as_ref()) => {
                 println!(
                     " 🔑  {} is set in environment {} (updated {})",
-                    self.secret_name, self.environment, after.updated_at
+                    secret.name, self.environment, after.updated_at
                 );
                 Ok(())
             }
             _ => Err(ReleaseWindowError::SecretNotStored {
-                name: self.secret_name.clone(),
+                name: secret.name.clone(),
                 environment: self.environment.clone(),
             }),
         }
     }
 
-    /// Deletes the secret and checks that it is gone.
-    async fn close(&self) -> Result<(), ReleaseWindowError> {
+    /// Deletes every secret, also those that were never stored, and checks
+    /// that all are gone.
+    async fn close(&self, secrets: &[WindowSecret]) -> Result<(), ReleaseWindowError> {
+        let mut left = Vec::new();
+        for secret in secrets {
+            if !self.delete(&secret.name).await {
+                left.push(secret.name.as_str());
+            }
+        }
+        if left.is_empty() {
+            return Ok(());
+        }
+        Err(ReleaseWindowError::SecretLeftBehind {
+            names: left.join(", "),
+            environment: self.environment.clone(),
+        })
+    }
+
+    /// Deletes one secret; true once it is checked gone.
+    async fn delete(&self, name: &str) -> bool {
         for attempt in 1..=DELETE_ATTEMPTS {
             let deleted = self
                 .client
-                .delete_environment_secret(&self.repo, &self.environment, &self.secret_name)
+                .delete_environment_secret(&self.repo, &self.environment, name)
                 .await;
             match deleted {
                 Ok(()) => break,
                 Err(error) if attempt < DELETE_ATTEMPTS => {
-                    eprintln!(" ⚠️  Deleting the secret failed ({error}); trying again");
+                    eprintln!(" ⚠️  Deleting {name} failed ({error}); trying again");
                     tokio::time::sleep(self.poll.interval).await;
                 }
-                Err(error) => eprintln!(" ❌  Deleting the secret failed: {error}"),
+                Err(error) => eprintln!(" ❌  Deleting {name} failed: {error}"),
             }
         }
 
         let left = self
             .client
-            .environment_secret(&self.repo, &self.environment, &self.secret_name)
+            .environment_secret(&self.repo, &self.environment, name)
             .await;
         match left {
             Ok(None) => {
                 println!(
-                    " 🧹  {} is deleted from environment {}",
-                    self.secret_name, self.environment
+                    " 🧹  {name} is deleted from environment {}",
+                    self.environment
                 );
-                Ok(())
+                true
             }
-            _ => Err(ReleaseWindowError::SecretLeftBehind {
-                name: self.secret_name.clone(),
-                environment: self.environment.clone(),
-            }),
+            _ => false,
         }
     }
 

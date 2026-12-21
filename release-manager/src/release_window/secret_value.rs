@@ -1,5 +1,4 @@
 use std::fmt;
-use std::io::{self, BufRead, IsTerminal};
 
 use zeroize::Zeroizing;
 
@@ -10,23 +9,6 @@ use super::ReleaseWindowError;
 pub struct SecretValue(Zeroizing<String>);
 
 impl SecretValue {
-    /// Reads the value without echo from the terminal, or as the first line
-    /// of standard input when that is not a terminal (for example a pipe
-    /// from a password manager).
-    pub fn read(prompt: &str) -> Result<Self, ReleaseWindowError> {
-        let value = if io::stdin().is_terminal() {
-            rpassword::prompt_password(prompt).map_err(ReleaseWindowError::ReadSecret)?
-        } else {
-            let mut line = String::new();
-            io::stdin()
-                .lock()
-                .read_line(&mut line)
-                .map_err(ReleaseWindowError::ReadSecret)?;
-            line
-        };
-        Self::new(value)
-    }
-
     /// Takes `value` without its line ending; an empty value is an error.
     pub fn new(value: String) -> Result<Self, ReleaseWindowError> {
         let mut value = Zeroizing::new(value);
