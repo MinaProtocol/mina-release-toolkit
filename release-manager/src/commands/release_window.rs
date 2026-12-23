@@ -4,7 +4,8 @@ use std::time::Duration;
 use colored::*;
 
 use crate::cli::ReleaseWindowArgs;
-use crate::docker_hub::{DockerHubClient, DockerHubError, TokenRevocation};
+use crate::docker_hub::config::ACCESS_TOKENS_PAGE;
+use crate::docker_hub::DockerHubClient;
 use crate::errors::ManagerResult;
 use crate::github::{GithubClient, WorkflowInput};
 use crate::release_window::{
@@ -23,7 +24,7 @@ pub async fn execute(args: ReleaseWindowArgs) -> ManagerResult<()> {
     let mut prompter = Prompter::stdin();
     let inputs = profile.resolve_inputs(&args.inputs, |prompt| prompter.line(prompt))?;
     println!(" ▶️  Workflow inputs: {}", or_dash(join_inputs(&inputs)));
-    let (secrets, revocation) = read_credential(&mut prompter, credential, &args).await?;
+    let secrets = read_credential(&mut prompter, credential, &args).await?;
 
     let window = ReleaseWindow {
         client,
@@ -36,15 +37,10 @@ pub async fn execute(args: ReleaseWindowArgs) -> ManagerResult<()> {
     };
     let mut interrupt = Interrupt::on_ctrl_c();
     let released = window.run(&secrets, &mut interrupt).await;
-    let revoked = match &revocation {
-        Some(revocation) => Some(revocation.revoke(token(&secrets, credential)).await),
-        None => None,
-    };
     drop(secrets);
 
-    report_credential(profile, credential, revocation.as_ref(), &revoked);
+    print_revoke_reminder(profile, credential);
     released?;
-    revoked.transpose()?;
     Ok(())
 }
 
@@ -73,40 +69,34 @@ async fn load_profiles(
 }
 
 /// Asks for the credential and returns the secrets to store. For Docker
-/// Hub, also finds the token to switch off afterwards, before anything is
-/// stored, so a wrong user, token or label stops here.
+/// Hub, checks first that the user and token log in, so a typo stops here,
+/// before anything is stored.
 async fn read_credential<R: BufRead>(
     prompter: &mut Prompter<R>,
     credential: ProfileCredential<'_>,
     args: &ReleaseWindowArgs,
-) -> ManagerResult<(Vec<WindowSecret>, Option<TokenRevocation>)> {
+) -> ManagerResult<Vec<WindowSecret>> {
     match credential {
         ProfileCredential::Secret(name) => {
             let value = prompter.hidden(&format!(" 🔐  Value of {name}: "))?;
-            Ok((vec![window_secret(name, value)], None))
+            Ok(vec![window_secret(name, value)])
         }
         ProfileCredential::DockerHub(docker_hub) => {
             let user = prompter.line(" 🐳  Docker Hub user: ")?;
             let user = SecretValue::new(user)?;
             let token = prompter.hidden(" 🔐  Docker Hub access token: ")?;
 
-            let client = DockerHubClient::new(&args.docker_hub_api_url)?;
-            let revocation = TokenRevocation::prepare(
-                client,
-                user.expose(),
-                &docker_hub.token_label,
-                token.expose(),
-            )
-            .await?;
+            DockerHubClient::new(&args.docker_hub_api_url)?
+                .check_login(user.expose(), token.expose())
+                .await?;
             println!(
-                " 🐳  Docker Hub token {:?} found; it is switched off when the release ends",
-                docker_hub.token_label
+                " 🐳  Docker Hub accepts user {} with this token",
+                user.expose()
             );
-            let secrets = vec![
+            Ok(vec![
                 window_secret(&docker_hub.user_secret, user),
                 window_secret(&docker_hub.token_secret, token),
-            ];
-            Ok((secrets, Some(revocation)))
+            ])
         }
     }
 }
@@ -116,18 +106,6 @@ fn window_secret(name: &str, value: SecretValue) -> WindowSecret {
         name: name.to_string(),
         value,
     }
-}
-
-/// The value of the credential's token secret.
-fn token<'a>(secrets: &'a [WindowSecret], credential: ProfileCredential<'_>) -> &'a str {
-    let name = match credential {
-        ProfileCredential::Secret(name) => name,
-        ProfileCredential::DockerHub(docker_hub) => docker_hub.token_secret.as_str(),
-    };
-    secrets
-        .iter()
-        .find(|secret| secret.name == name)
-        .map_or("", |secret| secret.value.expose())
 }
 
 fn print_parameters(
@@ -155,7 +133,7 @@ fn print_parameters(
         ProfileCredential::Secret(name) => (name.to_string(), "-".to_string()),
         ProfileCredential::DockerHub(docker_hub) => (
             format!("{}, {}", docker_hub.user_secret, docker_hub.token_secret),
-            docker_hub.token_label.clone(),
+            format!("{:?}", docker_hub.token_label),
         ),
     };
     print_operation_info(
@@ -169,7 +147,10 @@ fn print_parameters(
             ("Inputs", preset.as_str()),
             ("Asked for", asked.as_str()),
             ("Secrets", secrets.as_str()),
-            ("Docker Hub token to switch off", token_label.as_str()),
+            (
+                "Docker Hub token to switch off afterwards",
+                token_label.as_str(),
+            ),
         ],
     );
 }
@@ -190,50 +171,29 @@ fn or_dash(text: String) -> String {
     }
 }
 
-/// Says what became of the credential: switched off, or still valid and to
-/// be revoked by hand.
-fn report_credential(
-    profile: &ReleaseProfile,
-    credential: ProfileCredential<'_>,
-    revocation: Option<&TokenRevocation>,
-    revoked: &Option<Result<(), DockerHubError>>,
-) {
-    let secret_name = match credential {
-        ProfileCredential::Secret(name) => name,
-        ProfileCredential::DockerHub(docker_hub) => docker_hub.token_secret.as_str(),
-    };
-    let revoke_url = profile.revoke_url.as_deref();
-    match (revocation, revoked) {
-        (Some(revocation), Some(Ok(()))) => println!(
-            "{}",
-            format!(
-                " 🔒  Docker Hub token {:?} is switched off; delete it in Docker Hub when you no longer need its record",
-                revocation.label()
-            )
-            .green()
-        ),
-        (_, Some(Err(error))) => {
-            eprintln!(
-                "{}",
-                format!(" ❌  Switching off the Docker Hub token failed: {error}").red()
-            );
-            print_revoke_reminder(secret_name, revoke_url);
-        }
-        _ => print_revoke_reminder(secret_name, revoke_url),
-    }
+/// Reminds to revoke the credential: GitHub no longer holds it, but it
+/// still works.
+fn print_revoke_reminder(profile: &ReleaseProfile, credential: ProfileCredential<'_>) {
+    println!("{}", revoke_reminder(profile, credential).yellow());
 }
 
-fn print_revoke_reminder(secret_name: &str, revoke_url: Option<&str>) {
-    let place = revoke_url
-        .map(|url| format!(" at {url}"))
-        .unwrap_or_default();
-    println!(
-        "{}",
-        format!(
-            " 🔁  GitHub no longer holds {secret_name}, but the credential itself is still valid: revoke it now{place}"
-        )
-        .yellow()
-    );
+fn revoke_reminder(profile: &ReleaseProfile, credential: ProfileCredential<'_>) -> String {
+    match credential {
+        ProfileCredential::DockerHub(docker_hub) => format!(
+            " 🔁  GitHub no longer holds the Docker Hub token, but it still works: switch off or delete {:?} now at {ACCESS_TOKENS_PAGE}",
+            docker_hub.token_label
+        ),
+        ProfileCredential::Secret(name) => {
+            let place = profile
+                .revoke_url
+                .as_deref()
+                .map(|url| format!(" at {url}"))
+                .unwrap_or_default();
+            format!(
+                " 🔁  GitHub no longer holds {name}, but the credential itself is still valid: revoke it now{place}"
+            )
+        }
+    }
 }
 
 fn poll_settings(args: &ReleaseWindowArgs) -> PollSettings {
@@ -247,27 +207,111 @@ fn poll_settings(args: &ReleaseWindowArgs) -> PollSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::release_window::DockerHubProfile;
+    use crate::release_window::ProfileFile;
+
+    const PROFILES: &str = r#"
+        [release]
+        environment = "dockerhub-release"
+        workflow = "build-release.yml"
+        ref = "develop"
+        [release.docker_hub]
+        user_secret = "DOCKER_HUB_USER"
+        token_secret = "DOCKER_HUB_PASSWORD"
+        token_label = "lightnet-release"
+
+        [npm]
+        environment = "npm"
+        workflow = "publish.yml"
+        ref = "main"
+        secret = "NPM_TOKEN"
+        revoke_url = "https://www.npmjs.com/settings/tokens"
+    "#;
+
+    fn reminder(name: &str) -> String {
+        let file = ProfileFile::parse(PROFILES).unwrap();
+        let profile = file.profile(name).unwrap();
+        revoke_reminder(profile, profile.credential(name).unwrap())
+    }
 
     #[test]
-    fn the_token_is_revoked_not_the_user() {
-        let docker_hub = DockerHubProfile {
-            user_secret: "DOCKER_HUB_USER".to_string(),
-            token_secret: "DOCKER_HUB_PASSWORD".to_string(),
-            token_label: "lightnet-release".to_string(),
-        };
-        let value = |text: &str| SecretValue::new(text.to_string()).unwrap();
-        let secrets = vec![
-            window_secret("DOCKER_HUB_PASSWORD", value("dckr_pat_x")),
-            window_secret("DOCKER_HUB_USER", value("release-bot")),
-        ];
-        assert_eq!(
-            token(&secrets, ProfileCredential::DockerHub(&docker_hub)),
-            "dckr_pat_x"
+    fn docker_hub_reminder_names_the_token_and_the_page() {
+        let text = reminder("release");
+        assert!(text.contains("\"lightnet-release\""), "{text}");
+        assert!(text.contains(ACCESS_TOKENS_PAGE), "{text}");
+    }
+
+    #[test]
+    fn single_secret_reminder_names_the_secret_and_its_url() {
+        let text = reminder("npm");
+        assert!(text.contains("NPM_TOKEN"), "{text}");
+        assert!(
+            text.contains("https://www.npmjs.com/settings/tokens"),
+            "{text}"
         );
+    }
+
+    fn args(docker_hub_api_url: String) -> ReleaseWindowArgs {
+        ReleaseWindowArgs {
+            repo: "o1-labs/mina-lightnet-docker".parse().unwrap(),
+            profile: "release".to_string(),
+            profile_file: None,
+            inputs: Vec::new(),
+            docker_hub_api_url,
+            poll_seconds: 15,
+            appear_timeout_seconds: 120,
+            run_timeout_minutes: 180,
+            api_url: "https://api.github.invalid".to_string(),
+        }
+    }
+
+    /// Reads the Docker Hub credential from piped lines against a Docker Hub
+    /// that answers the login with `status`.
+    async fn docker_hub_credential(status: u16) -> ManagerResult<Vec<WindowSecret>> {
+        use std::io::Cursor;
+        use wiremock::matchers::{body_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v2/auth/token"))
+            .and(body_json(
+                serde_json::json!({ "identifier": "release-bot", "secret": "dckr_pat_x" }),
+            ))
+            .respond_with(
+                ResponseTemplate::new(status)
+                    .set_body_json(serde_json::json!({ "access_token": "jwt" })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let file = ProfileFile::parse(PROFILES).unwrap();
+        let credential = file
+            .profile("release")
+            .unwrap()
+            .credential("release")
+            .unwrap();
+        let mut prompter = Prompter::new(Cursor::new("release-bot\ndckr_pat_x\n"), false);
+        read_credential(&mut prompter, credential, &args(server.uri())).await
+    }
+
+    #[tokio::test]
+    async fn docker_hub_credential_is_checked_and_stored_under_the_profile_names() {
+        let secrets = docker_hub_credential(200).await.unwrap();
+        let stored: Vec<(&str, &str)> = secrets
+            .iter()
+            .map(|secret| (secret.name.as_str(), secret.value.expose()))
+            .collect();
         assert_eq!(
-            token(&secrets, ProfileCredential::Secret("DOCKER_HUB_USER")),
-            "release-bot"
+            stored,
+            [
+                ("DOCKER_HUB_USER", "release-bot"),
+                ("DOCKER_HUB_PASSWORD", "dckr_pat_x"),
+            ]
         );
+    }
+
+    #[tokio::test]
+    async fn a_refused_docker_hub_login_stops_before_anything_is_stored() {
+        assert!(docker_hub_credential(401).await.is_err());
     }
 }
