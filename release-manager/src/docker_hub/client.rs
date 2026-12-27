@@ -1,15 +1,12 @@
 use std::time::Duration;
 
-use reqwest::{Client, Method, RequestBuilder, Url};
+use reqwest::{Client, Method, StatusCode, Url};
 
 use crate::http_api::ApiFailure;
 
-use super::access_token_page::AccessTokenPage;
 use super::auth_request::AuthRequest;
 use super::auth_response::AuthResponse;
-use super::config::{MAX_PAGES, PAGE_SIZE};
-use super::token_patch::TokenPatch;
-use super::{AccessToken, DockerHubError, Session};
+use super::DockerHubError;
 
 /// Longest a single request may take.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -34,63 +31,31 @@ impl DockerHubClient {
         Ok(Self { http, api_url })
     }
 
-    /// Logs in with a username and a personal access token.
-    pub async fn login(&self, username: &str, secret: &str) -> Result<Session, DockerHubError> {
+    /// Checks that `username` logs in with the personal access token
+    /// `secret`. The session it gets is dropped unused.
+    pub async fn check_login(&self, username: &str, secret: &str) -> Result<(), DockerHubError> {
         let url = self.url(&["v2", "auth", "token"])?;
         let body = AuthRequest {
             identifier: username,
             secret,
         };
         let response = self.http.post(url.clone()).json(&body).send().await?;
+        if matches!(
+            response.status(),
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+        ) {
+            return Err(DockerHubError::Refused {
+                user: username.to_string(),
+            });
+        }
         let response = ApiFailure::check(&Method::POST, &url, response).await?;
         let auth: AuthResponse = response.json().await?;
-        Ok(Session::new(auth.access_token))
-    }
-
-    /// Every personal access token of the logged-in account.
-    pub async fn access_tokens(
-        &self,
-        session: &Session,
-    ) -> Result<Vec<AccessToken>, DockerHubError> {
-        let mut tokens = Vec::new();
-        for page in 1..=MAX_PAGES {
-            let mut url = self.url(&["v2", "access-tokens"])?;
-            url.query_pairs_mut()
-                .append_pair("page", &page.to_string())
-                .append_pair("page_size", &PAGE_SIZE.to_string());
-            let response = self
-                .authorized(Method::GET, url.clone(), session)
-                .send()
-                .await?;
-            let response = ApiFailure::check(&Method::GET, &url, response).await?;
-            let page: AccessTokenPage = response.json().await?;
-            tokens.extend(page.results);
-            if page.next.is_none() {
-                break;
-            }
+        if auth.access_token.is_empty() {
+            return Err(DockerHubError::Refused {
+                user: username.to_string(),
+            });
         }
-        Ok(tokens)
-    }
-
-    /// Switches a personal access token on or off.
-    pub async fn set_active(
-        &self,
-        session: &Session,
-        uuid: &str,
-        is_active: bool,
-    ) -> Result<(), DockerHubError> {
-        let url = self.url(&["v2", "access-tokens", uuid])?;
-        let response = self
-            .authorized(Method::PATCH, url.clone(), session)
-            .json(&TokenPatch { is_active })
-            .send()
-            .await?;
-        ApiFailure::check(&Method::PATCH, &url, response).await?;
         Ok(())
-    }
-
-    fn authorized(&self, method: Method, url: Url, session: &Session) -> RequestBuilder {
-        self.http.request(method, url).bearer_auth(session.bearer())
     }
 
     /// Appends `segments` to the API URL, each encoded as one path segment.
@@ -101,5 +66,71 @@ impl DockerHubClient {
             .pop_if_empty()
             .extend(segments);
         Ok(url)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use wiremock::matchers::{body_json, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::*;
+
+    const USER: &str = "o1labsci";
+    const SECRET: &str = "dckr_pat_test";
+
+    async fn login_answers(status: u16) -> Result<(), DockerHubError> {
+        let server = MockServer::start().await;
+        let response = match status {
+            200 => ResponseTemplate::new(200).set_body_json(json!({ "access_token": "jwt" })),
+            // Accepted, but without a session.
+            299 => ResponseTemplate::new(200).set_body_json(json!({ "access_token": "" })),
+            _ => ResponseTemplate::new(status).set_body_json(json!({ "detail": "no" })),
+        };
+        Mock::given(method("POST"))
+            .and(path("/v2/auth/token"))
+            .and(body_json(json!({ "identifier": USER, "secret": SECRET })))
+            .respond_with(response)
+            .expect(1)
+            .mount(&server)
+            .await;
+        DockerHubClient::new(&server.uri())
+            .unwrap()
+            .check_login(USER, SECRET)
+            .await
+    }
+
+    #[tokio::test]
+    async fn an_accepted_login_passes() {
+        login_answers(200).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_refused_login_names_the_user() {
+        for status in [401, 403] {
+            let error = login_answers(status).await.unwrap_err();
+            assert!(
+                matches!(&error, DockerHubError::Refused { user } if user == USER),
+                "{status}: {error:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_without_a_session_is_a_refusal() {
+        let error = login_answers(299).await.unwrap_err();
+        assert!(matches!(error, DockerHubError::Refused { .. }), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn a_server_error_is_not_taken_for_a_refusal() {
+        let error = login_answers(500).await.unwrap_err();
+        assert!(matches!(error, DockerHubError::Api(_)), "{error:?}");
+    }
+
+    #[test]
+    fn rejects_an_api_url_that_cannot_take_a_path() {
+        assert!(DockerHubClient::new("mailto:x@example.com").is_err());
     }
 }

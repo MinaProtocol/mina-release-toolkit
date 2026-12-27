@@ -8,7 +8,7 @@ pub struct DockerHubProfile {
     pub user_secret: String,
     /// Secret the workflow reads the access token from.
     pub token_secret: String,
-    /// Label the access token has in Docker Hub; the token is found by it and
-    /// switched off when the release ends.
+    /// Label the access token has in Docker Hub: the reminder after the
+    /// release names it as the token to switch off.
     pub token_label: String,
 }

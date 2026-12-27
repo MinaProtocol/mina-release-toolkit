@@ -6,8 +6,5 @@ pub const DOCKER_HUB_API_URL_ENV: &str = "DOCKER_HUB_API_URL";
 /// The public Docker Hub API.
 pub const DEFAULT_API_URL: &str = "https://hub.docker.com";
 
-/// Tokens read per page when looking a token up by label.
-pub const PAGE_SIZE: u32 = 100;
-
-/// Pages read at most; an account with more tokens than this is unexpected.
-pub const MAX_PAGES: u32 = 20;
+/// Where a user switches off or deletes their personal access tokens.
+pub const ACCESS_TOKENS_PAGE: &str = "https://app.docker.com/settings/personal-access-tokens";

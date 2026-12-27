@@ -416,22 +416,21 @@ release-manager release-window o1-labs/mina-lightnet-docker --profile prerelease
 - If the command cannot confirm that a secret is gone, it fails with `SECRET
   LEFT BEHIND`: delete it by hand.
 
-Deleting the secrets does not make the credential useless. With
-`[<profile>.docker_hub]` the token is switched off as well:
+Deleting the secrets does not make the credential useless, and the command
+cannot switch it off: Docker Hub does not let a personal access token list or
+switch off access tokens (only a password login may). So with
+`[<profile>.docker_hub]`:
 
-- Before anything is stored in GitHub, the command logs in to Docker Hub with
-  the user and token and looks up the one active token labelled
-  `token_label`. A wrong user, token or label, or a token that Docker Hub does
-  not let list tokens, stops the command there.
-- When the release ends, whatever the outcome, it switches that token off
-  (`PATCH /v2/access-tokens/{uuid}` with `is_active: false`) and checks that
-  the token no longer logs in. If it still does, the label named a different
-  token: that one is switched back on and the command fails.
+- Before anything is stored in GitHub, the command checks that the user and
+  token log in to Docker Hub. A wrong user or token stops it there.
+- When the release ends, whatever the outcome, it reminds you to switch off or
+  delete the token labelled `token_label` at
+  <https://app.docker.com/settings/personal-access-tokens>.
 
-Create a new token for each release with the profile's label; the earlier
-ones are switched off, so the label stays unique among the active tokens.
-Switched-off tokens stay listed in Docker Hub until you delete them. For a
-single `secret`, revoke the credential by hand when the command reminds you.
+Create a new token for each release, with the profile's label, Read & Write
+access and a short expiry (for example 1 day), so it stops working on its own
+if the reminder is missed. For a single `secret`, revoke the credential by
+hand when the command reminds you.
 
 #### Fix
 
@@ -520,7 +519,7 @@ src/
 ├── artifacts.rs     # Artifact handling functions
 ├── utils.rs         # Utility functions
 ├── github/          # GitHub REST API client: environment secrets, workflow runs
-├── docker_hub/      # Docker Hub API client: switching off an access token
+├── docker_hub/      # Docker Hub API client: checking that a user and token log in
 ├── http_api/        # Error handling shared by the API clients
 ├── release_window/  # Release profiles; credential that exists only for one release run
 └── commands/        # Command implementations
